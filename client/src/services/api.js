@@ -3,7 +3,7 @@
  * Centralized HTTP client for Aster SMS backend with JWT authentication.
  */
 
-const BASE_URL = '/api';
+const BASE_URL = '/api' ?? https://student-manage-ment-system-wrk1.vercel.app/;
 
 // Token helpers in localStorage
 export const getToken = () => localStorage.getItem('auth_token');
