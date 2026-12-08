@@ -74,6 +74,9 @@ app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 app.use(cookieParser());
 
 // Health check does not require a successful database connection.
+app.get('/',(req,res)=>{
+    res.send("Hello Students")
+}
 app.get('/api/health', (req, res) => {
     const dbState = mongoose.connection.readyState;
     const dbStatusMap = {
