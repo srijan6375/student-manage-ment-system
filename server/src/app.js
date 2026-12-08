@@ -4,6 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
 
+import connectDb from './config/db.js';
 import authRoutes from './routes/auth.routes.js';
 import teacherRoutes from './routes/teacher.routes.js';
 import studentRoutes from './routes/student.routes.js';
@@ -12,34 +13,58 @@ import adminRoutes from './routes/admin.routes.js';
 
 const app = express();
 
-// Security Headers
+// Reuse one connection attempt across warm invocations of this function.
+// A rejected attempt is cleared so a later invocation can retry.
+let dbConnectionPromise;
+
+async function ensureDbConnected() {
+    if (mongoose.connection.readyState === 1) return;
+
+    if (!dbConnectionPromise) {
+        dbConnectionPromise = connectDb().catch((error) => {
+            dbConnectionPromise = undefined;
+            throw error;
+        });
+    }
+
+    await dbConnectionPromise;
+
+    // Guard against a connectDb implementation that resolves before connection.
+    if (mongoose.connection.readyState !== 1) {
+        throw new Error('Database connection is not ready.');
+    }
+}
+
+// Security headers
 app.use(helmet({
     contentSecurityPolicy: false,
-    crossOriginResourcePolicy: { policy: "cross-origin" }
+    crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
-// CORS Configuration
+// CORS: set CORS_ORIGIN to a comma-separated allowlist in production.
+const allowedOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
 const corsOptions = {
-    origin: (origin, callback) => {
+    origin(origin, callback) {
+        // Allow server-to-server / health-check requests without an Origin header.
         if (!origin) return callback(null, true);
 
-        const envOrigins = process.env.CORS_ORIGIN
-            ? process.env.CORS_ORIGIN.split(',').map(o => o.trim())
-            : [];
-
-        if (
-            envOrigins.includes(origin) ||
+        const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+        const isAllowed =
             process.env.NODE_ENV !== 'production' ||
-            /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-        ) {
-            return callback(null, origin);
-        }
+            allowedOrigins.includes(origin) ||
+            isLocalhost;
 
-        return callback(null, origin);
+        if (isAllowed) return callback(null, true);
+        return callback(new Error('Origin is not allowed by CORS'));
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    optionsSuccessStatus: 204
 };
 
 app.use(cors(corsOptions));
@@ -48,7 +73,7 @@ app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 app.use(cookieParser());
 
-// Health Check Endpoint
+// Health check does not require a successful database connection.
 app.get('/api/health', (req, res) => {
     const dbState = mongoose.connection.readyState;
     const dbStatusMap = {
@@ -61,13 +86,26 @@ app.get('/api/health', (req, res) => {
     res.status(200).json({
         status: 'OK',
         appName: 'Aster Institute - Student Management System API',
-        uptime: process.uptime(),
         timestamp: new Date().toISOString(),
         database: dbStatusMap[dbState] || 'Unknown'
     });
 });
 
-// API Routes
+// Connect to MongoDB before handling API routes.
+// Serverless instances can be reused, so the connection is cached above.
+app.use('/api', async (req, res, next) => {
+    try {
+        await ensureDbConnected();
+        next();
+    } catch (error) {
+        console.error('[Database Connection Error]', error);
+        res.status(503).json({
+            message: 'Database is temporarily unavailable. Please try again.'
+        });
+    }
+});
+
+// API routes
 app.use('/api/auth', authRoutes);
 
 app.use('/api/teacher', teacherRoutes);
@@ -87,9 +125,12 @@ app.use((req, res) => {
     });
 });
 
-// Global Error Handling Middleware
+// Global error handler
 app.use((err, req, res, next) => {
     console.error('[Global Error Handler]', err);
+
+    if (res.headersSent) return next(err);
+
     res.status(err.status || 500).json({
         message: err.message || 'An unexpected error occurred on the server.',
         error: process.env.NODE_ENV === 'development' ? err : undefined
@@ -97,3 +138,4 @@ app.use((err, req, res, next) => {
 });
 
 export default app;
+
